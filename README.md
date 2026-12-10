@@ -1,0 +1,84 @@
+# sunrise-vault
+
+A VaultAPI-parity service registry and trait suite for [Sunrise](https://github.com/sunrise-org/sunrise) servers.
+
+`sunrise-vault` is the Rust counterpart of [MilkBowl/Vault](https://github.com/MilkBowl/VaultAPI) (VaultAPI 1.7): it defines the `Economy`, `Permission` and `Chat` provider traits that used to live behind Bukkit's `ServicesManager`, plus a thread-safe registry that picks one winning provider per service by priority. Apart from the SDK, the crate has no engine dependencies — just `serde`, `serde_json` and `uuid` — so any plugin can depend on it without pulling in the server.
+
+## What it does
+
+- **`VaultRegistry`** — priority-ordered, `RwLock`-backed registry for economy, permission and chat providers. Entries are keyed by the owning plugin, so a plugin can unregister everything it published in one call.
+- **Provider traits** — `Economy` (balances, accounts, banks, `EconomyResponse` with Vault's `ResponseType` ids 1/2/3), `Permission` (player/group nodes, groups, superperms compatibility) and `Chat` (player/group info nodes typed as string/int/double/bool).
+- **`PlayerRef`** — UUID-first player identity with an optional name, replacing `OfflinePlayer`/`Player`.
+- **`VaultBridge`** — helpers that publish the first-party `sunrise-permissions` (permission + chat) and `sunrise-essentials` (economy) providers under their canonical plugin names.
+- **In-memory providers** — `MemoryEconomy`, `MemoryPermission` and `MemoryChat` for tests and development servers.
+
+Public API details and the upstream mapping are documented in [`PARITY_AUDIT.md`](PARITY_AUDIT.md).
+
+## sunrise-plugin-sdk integration
+
+Built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk) v3.5.0.
+
+| Item | Value |
+|---|---|
+| `Plugin` struct | `VaultPlugin` |
+| Declared API version | `ApiVersion::new(3, 5)` |
+| Registered service | `Arc<VaultRegistry>` (`ctx.register_service`) |
+| `soft_depends` | none |
+| Command | `/vault` (alias `/vaultapi`) |
+
+The path dependency in `Cargo.toml` requires `sunrise-plugin-sdk ^3.3.0`; `Cargo.lock` pins 3.5.0, and the plugin advertises API 3.5.
+
+Other plugins look the registry up through the service registry:
+
+```rust
+let registry = server.services().require::<VaultRegistry>()?;
+```
+
+`VaultPlugin::new()` installs the in-memory defaults and persists their balances. `VaultPlugin::with_registry(registry)` attaches to a host-owned registry and leaves provider selection entirely to the host.
+
+## Commands
+
+| Command | Aliases | Permission | Description |
+|---|---|---|---|
+| `/vault` | `/vaultapi` | — | Prints the active economy, permission and chat provider names |
+
+## Persistence
+
+When the plugin owns the defaults, it writes `<data_dir>/vault_balances.json` (an `EconomySnapshot` of accounts and banks) on disable using a temp file plus rename, and restores it on enable. A missing file is not an error. With `VaultPlugin::with_registry`, the host owns provider lifecycle and nothing is written.
+
+## Folia
+
+No scheduler tasks. Registry reads and writes are guarded internally, so lookups are safe from any thread or region.
+
+## Usage
+
+```rust
+use std::sync::Arc;
+use sunrise_vault::prelude::*;
+use uuid::Uuid;
+
+// Publish an economy provider under your plugin name.
+let registry = VaultRegistry::new();
+registry.register_economy("my-plugin", ServicePriority::High, Arc::new(MemoryEconomy::new()));
+
+// Consumers resolve the highest-priority provider.
+let player = PlayerRef::new(Uuid::nil(), "Steve");
+if let Some(economy) = registry.economy() {
+    let response = economy.deposit_player(&player, None, 100.0);
+    assert!(response.transaction_success());
+}
+```
+
+## Building
+
+Requires Rust 1.95 and edition 2024. The crate depends on a local `../sunrise-plugin-sdk` checkout, so clone [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk) next to this repository before building.
+
+## Testing
+
+```sh
+cargo test --locked
+```
+
+## License
+
+PolyForm Shield License 1.0.0, as declared in `Cargo.toml`. This is a source-available license, not an OSI open-source license.
