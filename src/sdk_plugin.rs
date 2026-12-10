@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use sunrise_plugin_sdk::prelude::{
-    CommandResult, CommandSpec, Plugin, PluginContext, PluginMeta, SdkError, SdkResult,
+    ApiVersion, CommandResult, CommandSpec, Plugin, PluginContext, PluginMeta, SdkError, SdkResult,
 };
 
 use crate::economy::{Economy, EconomySnapshot};
@@ -28,7 +28,8 @@ impl VaultPlugin {
     /// Vault backed by its own registry and the built-in in-memory providers.
     pub fn new() -> Self {
         Self {
-            meta: PluginMeta::new(Self::NAME, env!("CARGO_PKG_VERSION")),
+            meta: PluginMeta::new(Self::NAME, env!("CARGO_PKG_VERSION"))
+                .with_api_version(ApiVersion::new(3, 5)),
             registry: Arc::new(VaultRegistry::new()),
             economy: Arc::new(MemoryEconomy::new()),
             install_defaults: true,
@@ -38,7 +39,8 @@ impl VaultPlugin {
     /// Vault over a host-owned registry; the host decides which providers exist.
     pub fn with_registry(registry: Arc<VaultRegistry>) -> Self {
         Self {
-            meta: PluginMeta::new(Self::NAME, env!("CARGO_PKG_VERSION")),
+            meta: PluginMeta::new(Self::NAME, env!("CARGO_PKG_VERSION"))
+                .with_api_version(ApiVersion::new(3, 5)),
             registry,
             economy: Arc::new(MemoryEconomy::new()),
             install_defaults: false,
