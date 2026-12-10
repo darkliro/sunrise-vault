@@ -4,6 +4,7 @@ pub mod economy;
 pub mod memory;
 pub mod permission;
 pub mod registry;
+pub mod sdk_plugin;
 pub mod types;
 
 pub use bridge::{
@@ -17,6 +18,7 @@ pub use economy::{Economy, EconomyResponse, ResponseType};
 pub use memory::{MemoryChat, MemoryEconomy, MemoryPermission};
 pub use permission::Permission;
 pub use registry::{RegisteredProvider, VaultRegistry};
+pub use sdk_plugin::VaultPlugin;
 pub use types::{PlayerRef, ServicePriority};
 
 pub mod prelude {
@@ -31,5 +33,6 @@ pub mod prelude {
     pub use crate::memory::{MemoryChat, MemoryEconomy, MemoryPermission};
     pub use crate::permission::Permission;
     pub use crate::registry::{RegisteredProvider, VaultRegistry};
+    pub use crate::sdk_plugin::VaultPlugin;
     pub use crate::types::{PlayerRef, ServicePriority};
 }
