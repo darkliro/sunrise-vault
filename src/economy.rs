@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::types::PlayerRef;
 
@@ -67,6 +68,29 @@ impl EconomyResponse {
                 .unwrap_or_else(|| "Not implemented".to_string())),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountBalance {
+    pub world: Option<String>,
+    pub player: Uuid,
+    pub balance: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BankSnapshot {
+    pub name: String,
+    pub balance: f64,
+    pub owner: Uuid,
+    pub members: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct EconomySnapshot {
+    #[serde(default)]
+    pub accounts: Vec<AccountBalance>,
+    #[serde(default)]
+    pub banks: Vec<BankSnapshot>,
 }
 
 pub trait Economy: Send + Sync {

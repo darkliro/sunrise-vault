@@ -5,7 +5,8 @@ use sunrise_plugin_sdk::prelude::{
     CommandActor, CommandResult, LiveServerHost, Plugin, PluginContext, PluginManager, PluginMeta,
     PluginState, SdkResult,
 };
-use sunrise_vault::{VaultPlugin, VaultRegistry};
+use sunrise_vault::{PlayerRef, VaultPlugin, VaultRegistry};
+use uuid::Uuid;
 
 struct ServiceThief {
     meta: PluginMeta,
@@ -100,6 +101,13 @@ fn another_plugin_cannot_overwrite_the_vault_service() -> SdkResult<()> {
     Ok(())
 }
 
+fn temp_data_dir(tag: &str) -> std::path::PathBuf {
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    std::env::temp_dir().join(format!("sunrise-vault-{tag}-{seed}"))
+}
+
 #[test]
 fn disabling_the_plugin_leaves_no_registrations_behind() -> SdkResult<()> {
     let plugin = VaultPlugin::new();
@@ -108,6 +116,8 @@ fn disabling_the_plugin_leaves_no_registrations_behind() -> SdkResult<()> {
     manager.register(Box::new(plugin))?;
 
     let mut host = LiveServerHost::new();
+    let data_dir = temp_data_dir("disable");
+    host.server_mut().set_data_dir(&data_dir);
     manager.enable_all(&mut host)?;
     assert_eq!(host.commands().command_count(), 1);
 
@@ -125,5 +135,65 @@ fn disabling_the_plugin_leaves_no_registrations_behind() -> SdkResult<()> {
     assert!(vault.economy().is_none());
     assert!(vault.permission().is_none());
     assert!(vault.chat().is_none());
+    let _ = std::fs::remove_dir_all(&data_dir);
+    Ok(())
+}
+
+#[test]
+fn economy_balances_survive_a_restart_with_the_same_data_dir() -> SdkResult<()> {
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let data_dir = temp_data_dir("restart");
+    let player = PlayerRef::new(Uuid::from_u128(seed), "Alex");
+    let balances_file = data_dir.join(VaultPlugin::NAME).join("vault_balances.json");
+
+    let plugin = VaultPlugin::new();
+    let vault = plugin.registry();
+    let mut manager = PluginManager::new();
+    manager.register(Box::new(plugin))?;
+
+    let mut host = LiveServerHost::new();
+    host.server_mut().set_data_dir(&data_dir);
+    manager.enable_all(&mut host)?;
+
+    let Some(economy) = vault.economy() else {
+        panic!("default economy provider missing");
+    };
+    assert!(economy.create_player_account(&player, None));
+    assert_eq!(
+        economy.deposit_player(&player, None, 250.0).into_result(),
+        Ok(250.0)
+    );
+
+    manager.disable_all(&mut host)?;
+    assert_eq!(
+        manager.state(VaultPlugin::NAME),
+        Some(&PluginState::Disabled)
+    );
+    assert!(host.services().is_empty());
+    assert_eq!(host.commands().command_count(), 0);
+    assert_eq!(host.event_bus().listener_count(), 0);
+    assert!(host.folia().folia_handle().is_empty());
+    assert!(vault.economy().is_none());
+    assert!(balances_file.exists(), "balances file was not persisted");
+
+    let restarted = VaultPlugin::new();
+    let restarted_vault = restarted.registry();
+    let mut restarted_manager = PluginManager::new();
+    restarted_manager.register(Box::new(restarted))?;
+
+    let mut restarted_host = LiveServerHost::new();
+    restarted_host.server_mut().set_data_dir(&data_dir);
+    restarted_manager.enable_all(&mut restarted_host)?;
+
+    let Some(economy) = restarted_vault.economy() else {
+        panic!("default economy provider missing after restart");
+    };
+    assert!(economy.has_account(&player, None));
+    assert_eq!(economy.get_balance(&player, None), 250.0);
+
+    restarted_manager.disable_all(&mut restarted_host)?;
+    let _ = std::fs::remove_dir_all(&data_dir);
     Ok(())
 }

@@ -1,18 +1,24 @@
+use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 
 use sunrise_plugin_sdk::prelude::{
-    CommandResult, CommandSpec, Plugin, PluginContext, PluginMeta, SdkResult,
+    CommandResult, CommandSpec, Plugin, PluginContext, PluginMeta, SdkError, SdkResult,
 };
 
+use crate::economy::{Economy, EconomySnapshot};
 use crate::memory::{MemoryChat, MemoryEconomy, MemoryPermission};
 use crate::permission::Permission;
 use crate::registry::VaultRegistry;
 use crate::types::ServicePriority;
 
+const BALANCES_FILE: &str = "vault_balances.json";
+
 /// `sunrise-plugin-sdk` v3.3.0 host binding for the Vault service registry.
 pub struct VaultPlugin {
     meta: PluginMeta,
     registry: Arc<VaultRegistry>,
+    economy: Arc<MemoryEconomy>,
     install_defaults: bool,
 }
 
@@ -24,6 +30,7 @@ impl VaultPlugin {
         Self {
             meta: PluginMeta::new(Self::NAME, env!("CARGO_PKG_VERSION")),
             registry: Arc::new(VaultRegistry::new()),
+            economy: Arc::new(MemoryEconomy::new()),
             install_defaults: true,
         }
     }
@@ -33,6 +40,7 @@ impl VaultPlugin {
         Self {
             meta: PluginMeta::new(Self::NAME, env!("CARGO_PKG_VERSION")),
             registry,
+            economy: Arc::new(MemoryEconomy::new()),
             install_defaults: false,
         }
     }
@@ -44,11 +52,9 @@ impl VaultPlugin {
     fn install_default_providers(&self) {
         // Re-enable after a failed boot must not duplicate providers.
         self.registry.unregister_all_for_plugin(Self::NAME);
-        self.registry.register_economy(
-            Self::NAME,
-            ServicePriority::Normal,
-            Arc::new(MemoryEconomy::new()),
-        );
+        let economy: Arc<dyn Economy> = self.economy.clone();
+        self.registry
+            .register_economy(Self::NAME, ServicePriority::Normal, economy);
         let permission: Arc<dyn Permission> = Arc::new(MemoryPermission::new());
         self.registry.register_permission(
             Self::NAME,
@@ -61,6 +67,36 @@ impl VaultPlugin {
             Arc::new(MemoryChat::with_permission(permission)),
         );
     }
+
+    fn load_balances(&self, data_dir: &Path) -> SdkResult<()> {
+        let path = data_dir.join(BALANCES_FILE);
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(persistence_error("read", &path, err)),
+        };
+        let snapshot: EconomySnapshot = serde_json::from_slice(&bytes)
+            .map_err(|err| SdkError::ParseError(format!("invalid {}: {err}", path.display())))?;
+        self.economy.restore(snapshot);
+        Ok(())
+    }
+
+    fn save_balances(&self, data_dir: &Path) -> SdkResult<()> {
+        fs::create_dir_all(data_dir).map_err(|err| persistence_error("create", data_dir, err))?;
+        let path = data_dir.join(BALANCES_FILE);
+        let temp_path = data_dir.join(format!("{BALANCES_FILE}.tmp"));
+        let bytes = serde_json::to_vec_pretty(&self.economy.snapshot())
+            .map_err(|err| persistence_error("serialize", &path, err))?;
+        fs::write(&temp_path, bytes).map_err(|err| persistence_error("write", &temp_path, err))?;
+        fs::rename(&temp_path, &path).map_err(|err| persistence_error("rename", &path, err))
+    }
+}
+
+fn persistence_error(action: &str, path: &Path, err: impl std::fmt::Display) -> SdkError {
+    SdkError::PluginError(format!(
+        "failed to {action} vault balances at {}: {err}",
+        path.display()
+    ))
 }
 
 impl Default for VaultPlugin {
@@ -77,6 +113,7 @@ impl Plugin for VaultPlugin {
     fn on_enable(&mut self, ctx: &mut PluginContext<'_>) -> SdkResult<()> {
         if self.install_defaults {
             self.install_default_providers();
+            self.load_balances(&ctx.data_dir())?;
         }
         ctx.register_service(Arc::clone(&self.registry))?;
 
@@ -92,9 +129,14 @@ impl Plugin for VaultPlugin {
         )
     }
 
-    fn on_disable(&mut self, _ctx: &mut PluginContext<'_>) -> SdkResult<()> {
+    fn on_disable(&mut self, ctx: &mut PluginContext<'_>) -> SdkResult<()> {
+        let saved = if self.install_defaults {
+            self.save_balances(&ctx.data_dir())
+        } else {
+            Ok(())
+        };
         self.registry.unregister_all_for_plugin(Self::NAME);
-        Ok(())
+        saved
     }
 }
 

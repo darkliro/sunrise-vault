@@ -5,7 +5,7 @@ use std::sync::{Arc, RwLock};
 use uuid::Uuid;
 
 use crate::chat::Chat;
-use crate::economy::{Economy, EconomyResponse};
+use crate::economy::{AccountBalance, BankSnapshot, Economy, EconomyResponse, EconomySnapshot};
 use crate::permission::Permission;
 use crate::types::PlayerRef;
 
@@ -71,6 +71,54 @@ impl MemoryEconomy {
             return false;
         }
         bank.members.insert(player.uuid)
+    }
+
+    pub fn snapshot(&self) -> EconomySnapshot {
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        EconomySnapshot {
+            accounts: state
+                .accounts
+                .iter()
+                .map(|((world, player), balance)| AccountBalance {
+                    world: world.clone(),
+                    player: *player,
+                    balance: *balance,
+                })
+                .collect(),
+            banks: state
+                .banks
+                .iter()
+                .map(|(name, bank)| BankSnapshot {
+                    name: name.clone(),
+                    balance: bank.balance,
+                    owner: bank.owner,
+                    members: bank.members.iter().copied().collect(),
+                })
+                .collect(),
+        }
+    }
+
+    pub fn restore(&self, snapshot: EconomySnapshot) {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        state.accounts = snapshot
+            .accounts
+            .into_iter()
+            .map(|account| ((account.world, account.player), account.balance))
+            .collect();
+        state.banks = snapshot
+            .banks
+            .into_iter()
+            .map(|bank| {
+                (
+                    bank.name,
+                    BankAccount {
+                        balance: bank.balance,
+                        owner: bank.owner,
+                        members: bank.members.into_iter().collect(),
+                    },
+                )
+            })
+            .collect();
     }
 }
 
