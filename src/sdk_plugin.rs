@@ -14,7 +14,7 @@ use crate::types::ServicePriority;
 
 const BALANCES_FILE: &str = "vault_balances.json";
 
-/// `sunrise-plugin-sdk` v3.3.0 host binding for the Vault service registry.
+/// `sunrise-plugin-sdk` v5.0.0 host binding for the Vault service registry.
 pub struct VaultPlugin {
     meta: PluginMeta,
     registry: Arc<VaultRegistry>,
@@ -29,7 +29,7 @@ impl VaultPlugin {
     pub fn new() -> Self {
         Self {
             meta: PluginMeta::new(Self::NAME, env!("CARGO_PKG_VERSION"))
-                .with_api_version(ApiVersion::new(4, 0)),
+                .with_api_version(ApiVersion::new(5, 0)),
             registry: Arc::new(VaultRegistry::new()),
             economy: Arc::new(MemoryEconomy::new()),
             install_defaults: true,
@@ -40,7 +40,7 @@ impl VaultPlugin {
     pub fn with_registry(registry: Arc<VaultRegistry>) -> Self {
         Self {
             meta: PluginMeta::new(Self::NAME, env!("CARGO_PKG_VERSION"))
-                .with_api_version(ApiVersion::new(4, 0)),
+                .with_api_version(ApiVersion::new(5, 0)),
             registry,
             economy: Arc::new(MemoryEconomy::new()),
             install_defaults: false,

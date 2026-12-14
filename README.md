@@ -16,12 +16,12 @@ Public API details and the upstream mapping are documented in [`PARITY_AUDIT.md`
 
 ## sunrise-plugin-sdk integration
 
-Built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk) v3.5.0.
+Built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk) v5.0.0.
 
 | Item | Value |
 |---|---|
 | `Plugin` struct | `VaultPlugin` |
-| Declared API version | `ApiVersion::new(3, 5)` |
+| Declared API version | `ApiVersion::new(5, 0)` |
 | Registered service | `Arc<VaultRegistry>` (`ctx.register_service`) |
 | `soft_depends` | none |
 | Command | `/vault` (alias `/vaultapi`) |
