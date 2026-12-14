@@ -29,7 +29,7 @@ impl VaultPlugin {
     pub fn new() -> Self {
         Self {
             meta: PluginMeta::new(Self::NAME, env!("CARGO_PKG_VERSION"))
-                .with_api_version(ApiVersion::new(3, 5)),
+                .with_api_version(ApiVersion::new(4, 0)),
             registry: Arc::new(VaultRegistry::new()),
             economy: Arc::new(MemoryEconomy::new()),
             install_defaults: true,
@@ -40,7 +40,7 @@ impl VaultPlugin {
     pub fn with_registry(registry: Arc<VaultRegistry>) -> Self {
         Self {
             meta: PluginMeta::new(Self::NAME, env!("CARGO_PKG_VERSION"))
-                .with_api_version(ApiVersion::new(3, 5)),
+                .with_api_version(ApiVersion::new(4, 0)),
             registry,
             economy: Arc::new(MemoryEconomy::new()),
             install_defaults: false,
