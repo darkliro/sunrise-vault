@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
+use sunrise_plugin_sdk::folia::{FoliaOwner, FoliaTaskId};
 use sunrise_plugin_sdk::prelude::{
     ApiVersion, CommandResult, CommandSpec, EventPriority, PlayerQuitEvent, Plugin, PluginContext,
     PluginMeta, SdkError, SdkResult,
@@ -142,6 +143,8 @@ pub struct VaultPlugin {
     chat: Arc<MemoryChat>,
     install_defaults: bool,
     persistence: Option<Arc<VaultPersistence>>,
+    autosave_owner: Option<FoliaOwner>,
+    autosave_task: Option<FoliaTaskId>,
 }
 
 impl VaultPlugin {
@@ -160,6 +163,8 @@ impl VaultPlugin {
             chat: Arc::new(MemoryChat::with_permission(permission_dyn)),
             install_defaults: true,
             persistence: None,
+            autosave_owner: None,
+            autosave_task: None,
         }
     }
 
@@ -176,6 +181,8 @@ impl VaultPlugin {
             chat: Arc::new(MemoryChat::with_permission(permission_dyn)),
             install_defaults: false,
             persistence: None,
+            autosave_owner: None,
+            autosave_task: None,
         }
     }
 
@@ -273,11 +280,17 @@ impl Plugin for VaultPlugin {
                     }),
                 )
             };
-            if let Err(err) = scheduled {
-                ctx.logger().warn(
-                    VaultPlugin::NAME,
-                    &format!("vault periodic autosave unavailable: {err}"),
-                );
+            match scheduled {
+                Ok(id) => {
+                    self.autosave_owner = Some(owner);
+                    self.autosave_task = Some(id);
+                }
+                Err(err) => {
+                    ctx.logger().warn(
+                        VaultPlugin::NAME,
+                        &format!("vault periodic autosave unavailable: {err}"),
+                    );
+                }
             }
 
             let quit_persistence = Arc::clone(&persistence);
@@ -305,7 +318,15 @@ impl Plugin for VaultPlugin {
         )
     }
 
-    fn on_disable(&mut self, _ctx: &mut PluginContext<'_>) -> SdkResult<()> {
+    fn on_disable(&mut self, ctx: &mut PluginContext<'_>) -> SdkResult<()> {
+        if let (Some(owner), Some(task)) = (self.autosave_owner.take(), self.autosave_task.take())
+            && let Err(err) = ctx.server().global_scheduler_mut().cancel(&owner, task)
+        {
+            ctx.logger().warn(
+                VaultPlugin::NAME,
+                &format!("vault autosave task cancellation failed: {err}"),
+            );
+        }
         let saved = if self.install_defaults {
             self.economy.set_on_change(None);
             self.permission.set_on_change(None);
