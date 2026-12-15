@@ -16,17 +16,17 @@ Public API details and the upstream mapping are documented in [`PARITY_AUDIT.md`
 
 ## sunrise-plugin-sdk integration
 
-Built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk) v5.0.0.
+Built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk) v8.1.2.
 
 | Item | Value |
 |---|---|
 | `Plugin` struct | `VaultPlugin` |
-| Declared API version | `ApiVersion::new(5, 0)` |
+| Declared API version | `ApiVersion::new(8, 0)` |
 | Registered service | `Arc<VaultRegistry>` (`ctx.register_service`) |
 | `soft_depends` | none |
 | Command | `/vault` (alias `/vaultapi`) |
 
-The path dependency in `Cargo.toml` requires `sunrise-plugin-sdk ^3.3.0`; `Cargo.lock` pins 3.5.0, and the plugin advertises API 3.5.
+The path dependency in `Cargo.toml` requires `sunrise-plugin-sdk ^8.1.2`; `Cargo.lock` pins 8.1.2, and the plugin advertises API 8.0.
 
 Other plugins look the registry up through the service registry:
 
@@ -44,11 +44,17 @@ let registry = server.services().require::<VaultRegistry>()?;
 
 ## Persistence
 
-When the plugin owns the defaults, it writes `<data_dir>/vault_balances.json` (an `EconomySnapshot` of accounts and banks) on disable using a temp file plus rename, and restores it on enable. A missing file is not an error. With `VaultPlugin::with_registry`, the host owns provider lifecycle and nothing is written.
+When the plugin owns the defaults, it persists all default provider state under `<data_dir>/`:
+
+- `vault_balances.json` — `EconomySnapshot` of accounts and banks.
+- `vault_permissions.json` — `PermissionSnapshot` of player/group permissions, groups and memberships.
+- `vault_chat.json` — `ChatSnapshot` of player/group prefixes, suffixes and info nodes.
+
+Every balance, permission and chat mutation marks shared state dirty and immediately writes all three snapshots atomically using a fsynced temp file plus rename, so balances survive a crash without `on_disable`. Dirty tracking bounds redundant I/O: `PlayerQuitEvent` flushes any still-dirty state, and a periodic Folia `GlobalRegionScheduler::run_at_fixed_rate` task retries saves every 1200 ticks if a write failed. On enable the snapshots are restored; a missing file is not an error. With `VaultPlugin::with_registry`, the host owns provider lifecycle and nothing is written.
 
 ## Folia
 
-No scheduler tasks. Registry reads and writes are guarded internally, so lookups are safe from any thread or region.
+A periodic global-region scheduler task retries dirty persistence every 1200 ticks and is cancelled when the plugin is disabled. If the host does not expose the scheduler, the plugin logs a warning and relies on immediate mutation saves and `PlayerQuitEvent`. Registry reads and writes are guarded internally, so lookups are safe from any thread or region.
 
 ## Usage
 

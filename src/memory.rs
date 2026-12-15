@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::chat::Chat;
@@ -22,7 +23,8 @@ struct EconomyState {
     banks: HashMap<String, BankAccount>,
 }
 
-#[derive(Debug)]
+pub type ChangeHook = Arc<dyn Fn() + Send + Sync>;
+
 pub struct MemoryEconomy {
     name: String,
     enabled: AtomicBool,
@@ -30,6 +32,15 @@ pub struct MemoryEconomy {
     currency_plural: String,
     fractional_digits: i32,
     state: RwLock<EconomyState>,
+    on_change: RwLock<Option<ChangeHook>>,
+}
+
+impl std::fmt::Debug for MemoryEconomy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryEconomy")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for MemoryEconomy {
@@ -47,6 +58,7 @@ impl MemoryEconomy {
             currency_plural: "Dollars".to_string(),
             fractional_digits: 2,
             state: RwLock::new(EconomyState::default()),
+            on_change: RwLock::new(None),
         }
     }
 
@@ -62,6 +74,21 @@ impl MemoryEconomy {
         self.enabled.store(enabled, Ordering::Relaxed);
     }
 
+    pub fn set_on_change(&self, hook: Option<ChangeHook>) {
+        *self.on_change.write().unwrap_or_else(|e| e.into_inner()) = hook;
+    }
+
+    fn notify_change(&self) {
+        let hook = self
+            .on_change
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
     pub fn add_bank_member(&self, name: &str, player: &PlayerRef) -> bool {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
         let Some(bank) = state.banks.get_mut(name) else {
@@ -70,7 +97,12 @@ impl MemoryEconomy {
         if bank.owner == player.uuid {
             return false;
         }
-        bank.members.insert(player.uuid)
+        let changed = bank.members.insert(player.uuid);
+        drop(state);
+        if changed {
+            self.notify_change();
+        }
+        changed
     }
 
     pub fn snapshot(&self) -> EconomySnapshot {
@@ -165,13 +197,20 @@ impl Economy for MemoryEconomy {
     }
 
     fn create_player_account(&self, player: &PlayerRef, world: Option<&str>) -> bool {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        let key = (world.map(str::to_owned), player.uuid);
-        if state.accounts.contains_key(&key) {
-            return false;
+        let changed = {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let key = (world.map(str::to_owned), player.uuid);
+            if let std::collections::hash_map::Entry::Vacant(entry) = state.accounts.entry(key) {
+                entry.insert(0.0);
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.notify_change();
         }
-        state.accounts.insert(key, 0.0);
-        true
+        changed
     }
 
     fn get_balance(&self, player: &PlayerRef, world: Option<&str>) -> f64 {
@@ -189,24 +228,28 @@ impl Economy for MemoryEconomy {
         world: Option<&str>,
         amount: f64,
     ) -> EconomyResponse {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        let key = (world.map(str::to_owned), player.uuid);
-        let current = state.accounts.get(&key).copied().unwrap_or(0.0);
-        if !amount.is_finite() || amount < 0.0 {
-            return EconomyResponse::failure(
-                amount,
-                current,
-                "Cannot withdraw negative or non-finite amount",
-            );
-        }
-        let Some(balance) = state.accounts.get_mut(&key) else {
-            return EconomyResponse::failure(amount, 0.0, "Account does not exist");
+        let response = {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let key = (world.map(str::to_owned), player.uuid);
+            let current = state.accounts.get(&key).copied().unwrap_or(0.0);
+            if !amount.is_finite() || amount < 0.0 {
+                return EconomyResponse::failure(
+                    amount,
+                    current,
+                    "Cannot withdraw negative or non-finite amount",
+                );
+            }
+            let Some(balance) = state.accounts.get_mut(&key) else {
+                return EconomyResponse::failure(amount, 0.0, "Account does not exist");
+            };
+            if *balance < amount {
+                return EconomyResponse::failure(amount, *balance, "Insufficient funds");
+            }
+            *balance -= amount;
+            EconomyResponse::success(amount, *balance)
         };
-        if *balance < amount {
-            return EconomyResponse::failure(amount, *balance, "Insufficient funds");
-        }
-        *balance -= amount;
-        EconomyResponse::success(amount, *balance)
+        self.notify_change();
+        response
     }
 
     fn deposit_player(
@@ -215,46 +258,58 @@ impl Economy for MemoryEconomy {
         world: Option<&str>,
         amount: f64,
     ) -> EconomyResponse {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        let key = (world.map(str::to_owned), player.uuid);
-        let current = state.accounts.get(&key).copied().unwrap_or(0.0);
-        if !amount.is_finite() || amount < 0.0 {
-            return EconomyResponse::failure(
-                amount,
-                current,
-                "Cannot deposit negative or non-finite amount",
-            );
-        }
-        let Some(balance) = state.accounts.get_mut(&key) else {
-            return EconomyResponse::failure(amount, 0.0, "Account does not exist");
+        let response = {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let key = (world.map(str::to_owned), player.uuid);
+            let current = state.accounts.get(&key).copied().unwrap_or(0.0);
+            if !amount.is_finite() || amount < 0.0 {
+                return EconomyResponse::failure(
+                    amount,
+                    current,
+                    "Cannot deposit negative or non-finite amount",
+                );
+            }
+            let Some(balance) = state.accounts.get_mut(&key) else {
+                return EconomyResponse::failure(amount, 0.0, "Account does not exist");
+            };
+            *balance += amount;
+            EconomyResponse::success(amount, *balance)
         };
-        *balance += amount;
-        EconomyResponse::success(amount, *balance)
+        self.notify_change();
+        response
     }
 
     fn create_bank(&self, name: &str, player: &PlayerRef) -> EconomyResponse {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        if state.banks.contains_key(name) {
-            let balance = state.banks[name].balance;
-            return EconomyResponse::failure(0.0, balance, "Bank already exists");
-        }
-        state.banks.insert(
-            name.to_owned(),
-            BankAccount {
-                balance: 0.0,
-                owner: player.uuid,
-                members: HashSet::new(),
-            },
-        );
-        EconomyResponse::success(0.0, 0.0)
+        let response = {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            if state.banks.contains_key(name) {
+                let balance = state.banks[name].balance;
+                return EconomyResponse::failure(0.0, balance, "Bank already exists");
+            }
+            state.banks.insert(
+                name.to_owned(),
+                BankAccount {
+                    balance: 0.0,
+                    owner: player.uuid,
+                    members: HashSet::new(),
+                },
+            );
+            EconomyResponse::success(0.0, 0.0)
+        };
+        self.notify_change();
+        response
     }
 
     fn delete_bank(&self, name: &str) -> EconomyResponse {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        match state.banks.remove(name) {
-            Some(bank) => EconomyResponse::success(0.0, bank.balance),
-            None => EconomyResponse::failure(0.0, 0.0, "Bank does not exist"),
-        }
+        let response = {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            match state.banks.remove(name) {
+                Some(bank) => EconomyResponse::success(0.0, bank.balance),
+                None => return EconomyResponse::failure(0.0, 0.0, "Bank does not exist"),
+            }
+        };
+        self.notify_change();
+        response
     }
 
     fn bank_balance(&self, name: &str) -> EconomyResponse {
@@ -285,38 +340,46 @@ impl Economy for MemoryEconomy {
     }
 
     fn bank_withdraw(&self, name: &str, amount: f64) -> EconomyResponse {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        let Some(bank) = state.banks.get_mut(name) else {
-            return EconomyResponse::failure(amount, 0.0, "Bank does not exist");
+        let response = {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let Some(bank) = state.banks.get_mut(name) else {
+                return EconomyResponse::failure(amount, 0.0, "Bank does not exist");
+            };
+            if !amount.is_finite() || amount < 0.0 {
+                return EconomyResponse::failure(
+                    amount,
+                    bank.balance,
+                    "Cannot withdraw negative or non-finite amount",
+                );
+            }
+            if bank.balance < amount {
+                return EconomyResponse::failure(amount, bank.balance, "Insufficient bank funds");
+            }
+            bank.balance -= amount;
+            EconomyResponse::success(amount, bank.balance)
         };
-        if !amount.is_finite() || amount < 0.0 {
-            return EconomyResponse::failure(
-                amount,
-                bank.balance,
-                "Cannot withdraw negative or non-finite amount",
-            );
-        }
-        if bank.balance < amount {
-            return EconomyResponse::failure(amount, bank.balance, "Insufficient bank funds");
-        }
-        bank.balance -= amount;
-        EconomyResponse::success(amount, bank.balance)
+        self.notify_change();
+        response
     }
 
     fn bank_deposit(&self, name: &str, amount: f64) -> EconomyResponse {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        let Some(bank) = state.banks.get_mut(name) else {
-            return EconomyResponse::failure(amount, 0.0, "Bank does not exist");
+        let response = {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let Some(bank) = state.banks.get_mut(name) else {
+                return EconomyResponse::failure(amount, 0.0, "Bank does not exist");
+            };
+            if !amount.is_finite() || amount < 0.0 {
+                return EconomyResponse::failure(
+                    amount,
+                    bank.balance,
+                    "Cannot deposit negative or non-finite amount",
+                );
+            }
+            bank.balance += amount;
+            EconomyResponse::success(amount, bank.balance)
         };
-        if !amount.is_finite() || amount < 0.0 {
-            return EconomyResponse::failure(
-                amount,
-                bank.balance,
-                "Cannot deposit negative or non-finite amount",
-            );
-        }
-        bank.balance += amount;
-        EconomyResponse::success(amount, bank.balance)
+        self.notify_change();
+        response
     }
 
     fn is_bank_owner(&self, name: &str, player: &PlayerRef) -> EconomyResponse {
@@ -360,11 +423,31 @@ struct PermissionState {
     groups: HashSet<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PermissionSnapshot {
+    #[serde(default)]
+    pub player_perms: Vec<(Option<String>, Uuid, String)>,
+    #[serde(default)]
+    pub group_perms: Vec<(Option<String>, String, String)>,
+    #[serde(default)]
+    pub player_groups: Vec<(Option<String>, Uuid, Vec<String>)>,
+    #[serde(default)]
+    pub groups: Vec<String>,
+}
+
 pub struct MemoryPermission {
     name: String,
     enabled: AtomicBool,
     state: RwLock<PermissionState>,
+    on_change: RwLock<Option<ChangeHook>>,
+}
+
+impl std::fmt::Debug for MemoryPermission {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryPermission")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for MemoryPermission {
@@ -379,11 +462,93 @@ impl MemoryPermission {
             name: "MemoryPermission".to_string(),
             enabled: AtomicBool::new(true),
             state: RwLock::new(PermissionState::default()),
+            on_change: RwLock::new(None),
         }
     }
 
     pub fn set_enabled(&self, enabled: bool) {
         self.enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn set_on_change(&self, hook: Option<ChangeHook>) {
+        *self.on_change.write().unwrap_or_else(|e| e.into_inner()) = hook;
+    }
+
+    fn notify_change(&self) {
+        let hook = self
+            .on_change
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    pub fn snapshot(&self) -> PermissionSnapshot {
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let mut player_perms: Vec<_> = state
+            .player_perms
+            .iter()
+            .flat_map(|((world, player), perms)| {
+                perms
+                    .iter()
+                    .map(|perm| (world.clone(), *player, perm.clone()))
+            })
+            .collect();
+        player_perms.sort();
+        let mut group_perms: Vec<_> = state
+            .group_perms
+            .iter()
+            .flat_map(|((world, group), perms)| {
+                perms
+                    .iter()
+                    .map(|perm| (world.clone(), group.clone(), perm.clone()))
+            })
+            .collect();
+        group_perms.sort();
+        let mut player_groups: Vec<_> = state
+            .player_groups
+            .iter()
+            .map(|((world, player), groups)| (world.clone(), *player, groups.clone()))
+            .collect();
+        player_groups.sort_by(|a, b| (a.0.as_ref(), a.1).cmp(&(b.0.as_ref(), b.1)));
+        let mut groups: Vec<_> = state.groups.iter().cloned().collect();
+        groups.sort();
+        PermissionSnapshot {
+            player_perms,
+            group_perms,
+            player_groups,
+            groups,
+        }
+    }
+
+    pub fn restore(&self, snapshot: PermissionSnapshot) {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        state.transient_perms.clear();
+        let mut player_perms: HashMap<_, HashSet<String>> = HashMap::new();
+        for (world, player, perm) in snapshot.player_perms {
+            player_perms
+                .entry((world, player))
+                .or_default()
+                .insert(perm);
+        }
+        let mut group_perms: HashMap<_, HashSet<String>> = HashMap::new();
+        for (world, group, perm) in snapshot.group_perms {
+            group_perms
+                .entry((world, group))
+                .or_default()
+                .insert(perm);
+        }
+        let player_groups = snapshot
+            .player_groups
+            .into_iter()
+            .map(|(world, player, groups)| ((world, player), groups))
+            .collect();
+        state.player_perms = player_perms;
+        state.group_perms = group_perms;
+        state.player_groups = player_groups;
+        state.groups = snapshot.groups.into_iter().collect();
     }
 }
 
@@ -433,20 +598,32 @@ impl Permission for MemoryPermission {
     }
 
     fn player_add(&self, world: Option<&str>, player: &PlayerRef, permission: &str) -> bool {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        state
-            .player_perms
-            .entry((world.map(str::to_owned), player.uuid))
-            .or_default()
-            .insert(permission.to_owned())
+        let changed = {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            state
+                .player_perms
+                .entry((world.map(str::to_owned), player.uuid))
+                .or_default()
+                .insert(permission.to_owned())
+        };
+        if changed {
+            self.notify_change();
+        }
+        changed
     }
 
     fn player_remove(&self, world: Option<&str>, player: &PlayerRef, permission: &str) -> bool {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        state
-            .player_perms
-            .get_mut(&(world.map(str::to_owned), player.uuid))
-            .is_some_and(|perms| perms.remove(permission))
+        let changed = {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            state
+                .player_perms
+                .get_mut(&(world.map(str::to_owned), player.uuid))
+                .is_some_and(|perms| perms.remove(permission))
+        };
+        if changed {
+            self.notify_change();
+        }
+        changed
     }
 
     fn player_add_transient(
@@ -485,21 +662,34 @@ impl Permission for MemoryPermission {
     }
 
     fn group_add(&self, world: Option<&str>, group: &str, permission: &str) -> bool {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        state.groups.insert(group.to_owned());
-        state
-            .group_perms
-            .entry((world.map(str::to_owned), group.to_owned()))
-            .or_default()
-            .insert(permission.to_owned())
+        let (changed, added_group) = {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let added_group = state.groups.insert(group.to_owned());
+            let changed = state
+                .group_perms
+                .entry((world.map(str::to_owned), group.to_owned()))
+                .or_default()
+                .insert(permission.to_owned());
+            (changed, added_group)
+        };
+        if changed || added_group {
+            self.notify_change();
+        }
+        changed
     }
 
     fn group_remove(&self, world: Option<&str>, group: &str, permission: &str) -> bool {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        state
-            .group_perms
-            .get_mut(&(world.map(str::to_owned), group.to_owned()))
-            .is_some_and(|perms| perms.remove(permission))
+        let changed = {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            state
+                .group_perms
+                .get_mut(&(world.map(str::to_owned), group.to_owned()))
+                .is_some_and(|perms| perms.remove(permission))
+        };
+        if changed {
+            self.notify_change();
+        }
+        changed
     }
 
     fn player_in_group(&self, world: Option<&str>, player: &PlayerRef, group: &str) -> bool {
@@ -511,30 +701,43 @@ impl Permission for MemoryPermission {
     }
 
     fn player_add_group(&self, world: Option<&str>, player: &PlayerRef, group: &str) -> bool {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        state.groups.insert(group.to_owned());
-        let entry = state
-            .player_groups
-            .entry((world.map(str::to_owned), player.uuid))
-            .or_default();
-        if entry.iter().any(|g| g == group) {
-            return false;
+        let (added, added_group) = {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let added_group = state.groups.insert(group.to_owned());
+            let entry = state
+                .player_groups
+                .entry((world.map(str::to_owned), player.uuid))
+                .or_default();
+            if entry.iter().any(|g| g == group) {
+                (false, added_group)
+            } else {
+                entry.push(group.to_owned());
+                (true, added_group)
+            }
+        };
+        if added || added_group {
+            self.notify_change();
         }
-        entry.push(group.to_owned());
-        true
+        added
     }
 
     fn player_remove_group(&self, world: Option<&str>, player: &PlayerRef, group: &str) -> bool {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        let Some(groups) = state
-            .player_groups
-            .get_mut(&(world.map(str::to_owned), player.uuid))
-        else {
-            return false;
+        let removed = {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let Some(groups) = state
+                .player_groups
+                .get_mut(&(world.map(str::to_owned), player.uuid))
+            else {
+                return false;
+            };
+            let before = groups.len();
+            groups.retain(|g| g != group);
+            groups.len() < before
         };
-        let before = groups.len();
-        groups.retain(|g| g != group);
-        groups.len() < before
+        if removed {
+            self.notify_change();
+        }
+        removed
     }
 
     fn get_player_groups(&self, world: Option<&str>, player: &PlayerRef) -> Vec<String> {
@@ -578,11 +781,48 @@ struct ChatState {
     group_string: HashMap<(Option<String>, String, String), String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChatSnapshot {
+    #[serde(default)]
+    pub player_prefix: Vec<(Option<String>, Uuid, String)>,
+    #[serde(default)]
+    pub player_suffix: Vec<(Option<String>, Uuid, String)>,
+    #[serde(default)]
+    pub group_prefix: Vec<(Option<String>, String, String)>,
+    #[serde(default)]
+    pub group_suffix: Vec<(Option<String>, String, String)>,
+    #[serde(default)]
+    pub player_int: Vec<(Option<String>, Uuid, String, i32)>,
+    #[serde(default)]
+    pub group_int: Vec<(Option<String>, String, String, i32)>,
+    #[serde(default)]
+    pub player_double: Vec<(Option<String>, Uuid, String, f64)>,
+    #[serde(default)]
+    pub group_double: Vec<(Option<String>, String, String, f64)>,
+    #[serde(default)]
+    pub player_bool: Vec<(Option<String>, Uuid, String, bool)>,
+    #[serde(default)]
+    pub group_bool: Vec<(Option<String>, String, String, bool)>,
+    #[serde(default)]
+    pub player_string: Vec<(Option<String>, Uuid, String, String)>,
+    #[serde(default)]
+    pub group_string: Vec<(Option<String>, String, String, String)>,
+}
+
 pub struct MemoryChat {
     name: String,
     enabled: AtomicBool,
     permission: Option<Arc<dyn Permission>>,
     state: RwLock<ChatState>,
+    on_change: RwLock<Option<ChangeHook>>,
+}
+
+impl std::fmt::Debug for MemoryChat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryChat")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for MemoryChat {
@@ -598,6 +838,7 @@ impl MemoryChat {
             enabled: AtomicBool::new(true),
             permission: None,
             state: RwLock::new(ChatState::default()),
+            on_change: RwLock::new(None),
         }
     }
 
@@ -610,6 +851,167 @@ impl MemoryChat {
 
     pub fn set_enabled(&self, enabled: bool) {
         self.enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn set_on_change(&self, hook: Option<ChangeHook>) {
+        *self.on_change.write().unwrap_or_else(|e| e.into_inner()) = hook;
+    }
+
+    fn notify_change(&self) {
+        let hook = self
+            .on_change
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    pub fn snapshot(&self) -> ChatSnapshot {
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        ChatSnapshot {
+            player_prefix: state
+                .player_prefix
+                .iter()
+                .map(|((world, player), value)| (world.clone(), *player, value.clone()))
+                .collect(),
+            player_suffix: state
+                .player_suffix
+                .iter()
+                .map(|((world, player), value)| (world.clone(), *player, value.clone()))
+                .collect(),
+            group_prefix: state
+                .group_prefix
+                .iter()
+                .map(|((world, group), value)| (world.clone(), group.clone(), value.clone()))
+                .collect(),
+            group_suffix: state
+                .group_suffix
+                .iter()
+                .map(|((world, group), value)| (world.clone(), group.clone(), value.clone()))
+                .collect(),
+            player_int: state
+                .player_int
+                .iter()
+                .map(|((world, player, node), value)| {
+                    (world.clone(), *player, node.clone(), *value)
+                })
+                .collect(),
+            group_int: state
+                .group_int
+                .iter()
+                .map(|((world, group, node), value)| {
+                    (world.clone(), group.clone(), node.clone(), *value)
+                })
+                .collect(),
+            player_double: state
+                .player_double
+                .iter()
+                .map(|((world, player, node), value)| {
+                    (world.clone(), *player, node.clone(), *value)
+                })
+                .collect(),
+            group_double: state
+                .group_double
+                .iter()
+                .map(|((world, group, node), value)| {
+                    (world.clone(), group.clone(), node.clone(), *value)
+                })
+                .collect(),
+            player_bool: state
+                .player_bool
+                .iter()
+                .map(|((world, player, node), value)| {
+                    (world.clone(), *player, node.clone(), *value)
+                })
+                .collect(),
+            group_bool: state
+                .group_bool
+                .iter()
+                .map(|((world, group, node), value)| {
+                    (world.clone(), group.clone(), node.clone(), *value)
+                })
+                .collect(),
+            player_string: state
+                .player_string
+                .iter()
+                .map(|((world, player, node), value)| {
+                    (world.clone(), *player, node.clone(), value.clone())
+                })
+                .collect(),
+            group_string: state
+                .group_string
+                .iter()
+                .map(|((world, group, node), value)| {
+                    (world.clone(), group.clone(), node.clone(), value.clone())
+                })
+                .collect(),
+        }
+    }
+
+    pub fn restore(&self, snapshot: ChatSnapshot) {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        state.player_prefix = snapshot
+            .player_prefix
+            .into_iter()
+            .map(|(world, player, value)| ((world, player), value))
+            .collect();
+        state.player_suffix = snapshot
+            .player_suffix
+            .into_iter()
+            .map(|(world, player, value)| ((world, player), value))
+            .collect();
+        state.group_prefix = snapshot
+            .group_prefix
+            .into_iter()
+            .map(|(world, group, value)| ((world, group), value))
+            .collect();
+        state.group_suffix = snapshot
+            .group_suffix
+            .into_iter()
+            .map(|(world, group, value)| ((world, group), value))
+            .collect();
+        state.player_int = snapshot
+            .player_int
+            .into_iter()
+            .map(|(world, player, node, value)| ((world, player, node), value))
+            .collect();
+        state.group_int = snapshot
+            .group_int
+            .into_iter()
+            .map(|(world, group, node, value)| ((world, group, node), value))
+            .collect();
+        state.player_double = snapshot
+            .player_double
+            .into_iter()
+            .map(|(world, player, node, value)| ((world, player, node), value))
+            .collect();
+        state.group_double = snapshot
+            .group_double
+            .into_iter()
+            .map(|(world, group, node, value)| ((world, group, node), value))
+            .collect();
+        state.player_bool = snapshot
+            .player_bool
+            .into_iter()
+            .map(|(world, player, node, value)| ((world, player, node), value))
+            .collect();
+        state.group_bool = snapshot
+            .group_bool
+            .into_iter()
+            .map(|(world, group, node, value)| ((world, group, node), value))
+            .collect();
+        state.player_string = snapshot
+            .player_string
+            .into_iter()
+            .map(|(world, player, node, value)| ((world, player, node), value))
+            .collect();
+        state.group_string = snapshot
+            .group_string
+            .into_iter()
+            .map(|(world, group, node, value)| ((world, group, node), value))
+            .collect();
     }
 }
 
@@ -635,10 +1037,13 @@ impl Chat for MemoryChat {
     }
 
     fn set_player_prefix(&self, world: Option<&str>, player: &PlayerRef, prefix: &str) {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        state
-            .player_prefix
-            .insert((world.map(str::to_owned), player.uuid), prefix.to_owned());
+        {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            state
+                .player_prefix
+                .insert((world.map(str::to_owned), player.uuid), prefix.to_owned());
+        }
+        self.notify_change();
     }
 
     fn get_player_suffix(&self, world: Option<&str>, player: &PlayerRef) -> Option<String> {
@@ -650,10 +1055,13 @@ impl Chat for MemoryChat {
     }
 
     fn set_player_suffix(&self, world: Option<&str>, player: &PlayerRef, suffix: &str) {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        state
-            .player_suffix
-            .insert((world.map(str::to_owned), player.uuid), suffix.to_owned());
+        {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            state
+                .player_suffix
+                .insert((world.map(str::to_owned), player.uuid), suffix.to_owned());
+        }
+        self.notify_change();
     }
 
     fn get_group_prefix(&self, world: Option<&str>, group: &str) -> Option<String> {
@@ -665,11 +1073,14 @@ impl Chat for MemoryChat {
     }
 
     fn set_group_prefix(&self, world: Option<&str>, group: &str, prefix: &str) {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        state.group_prefix.insert(
-            (world.map(str::to_owned), group.to_owned()),
-            prefix.to_owned(),
-        );
+        {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            state.group_prefix.insert(
+                (world.map(str::to_owned), group.to_owned()),
+                prefix.to_owned(),
+            );
+        }
+        self.notify_change();
     }
 
     fn get_group_suffix(&self, world: Option<&str>, group: &str) -> Option<String> {
@@ -681,11 +1092,14 @@ impl Chat for MemoryChat {
     }
 
     fn set_group_suffix(&self, world: Option<&str>, group: &str, suffix: &str) {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        state.group_suffix.insert(
-            (world.map(str::to_owned), group.to_owned()),
-            suffix.to_owned(),
-        );
+        {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            state.group_suffix.insert(
+                (world.map(str::to_owned), group.to_owned()),
+                suffix.to_owned(),
+            );
+        }
+        self.notify_change();
     }
 
     fn get_player_info_integer(
@@ -710,11 +1124,14 @@ impl Chat for MemoryChat {
         node: &str,
         value: i32,
     ) {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        state.player_int.insert(
-            (world.map(str::to_owned), player.uuid, node.to_owned()),
-            value,
-        );
+        {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            state.player_int.insert(
+                (world.map(str::to_owned), player.uuid, node.to_owned()),
+                value,
+            );
+        }
+        self.notify_change();
     }
 
     fn get_group_info_integer(
@@ -733,11 +1150,14 @@ impl Chat for MemoryChat {
     }
 
     fn set_group_info_integer(&self, world: Option<&str>, group: &str, node: &str, value: i32) {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        state.group_int.insert(
-            (world.map(str::to_owned), group.to_owned(), node.to_owned()),
-            value,
-        );
+        {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            state.group_int.insert(
+                (world.map(str::to_owned), group.to_owned(), node.to_owned()),
+                value,
+            );
+        }
+        self.notify_change();
     }
 
     fn get_player_info_double(
@@ -762,11 +1182,14 @@ impl Chat for MemoryChat {
         node: &str,
         value: f64,
     ) {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        state.player_double.insert(
-            (world.map(str::to_owned), player.uuid, node.to_owned()),
-            value,
-        );
+        {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            state.player_double.insert(
+                (world.map(str::to_owned), player.uuid, node.to_owned()),
+                value,
+            );
+        }
+        self.notify_change();
     }
 
     fn get_group_info_double(
@@ -785,11 +1208,14 @@ impl Chat for MemoryChat {
     }
 
     fn set_group_info_double(&self, world: Option<&str>, group: &str, node: &str, value: f64) {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        state.group_double.insert(
-            (world.map(str::to_owned), group.to_owned(), node.to_owned()),
-            value,
-        );
+        {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            state.group_double.insert(
+                (world.map(str::to_owned), group.to_owned(), node.to_owned()),
+                value,
+            );
+        }
+        self.notify_change();
     }
 
     fn get_player_info_boolean(
@@ -814,11 +1240,14 @@ impl Chat for MemoryChat {
         node: &str,
         value: bool,
     ) {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        state.player_bool.insert(
-            (world.map(str::to_owned), player.uuid, node.to_owned()),
-            value,
-        );
+        {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            state.player_bool.insert(
+                (world.map(str::to_owned), player.uuid, node.to_owned()),
+                value,
+            );
+        }
+        self.notify_change();
     }
 
     fn get_group_info_boolean(
@@ -837,11 +1266,14 @@ impl Chat for MemoryChat {
     }
 
     fn set_group_info_boolean(&self, world: Option<&str>, group: &str, node: &str, value: bool) {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        state.group_bool.insert(
-            (world.map(str::to_owned), group.to_owned(), node.to_owned()),
-            value,
-        );
+        {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            state.group_bool.insert(
+                (world.map(str::to_owned), group.to_owned(), node.to_owned()),
+                value,
+            );
+        }
+        self.notify_change();
     }
 
     fn get_player_info_string(
@@ -866,11 +1298,14 @@ impl Chat for MemoryChat {
         node: &str,
         value: &str,
     ) {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        state.player_string.insert(
-            (world.map(str::to_owned), player.uuid, node.to_owned()),
-            value.to_owned(),
-        );
+        {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            state.player_string.insert(
+                (world.map(str::to_owned), player.uuid, node.to_owned()),
+                value.to_owned(),
+            );
+        }
+        self.notify_change();
     }
 
     fn get_group_info_string(
@@ -889,11 +1324,14 @@ impl Chat for MemoryChat {
     }
 
     fn set_group_info_string(&self, world: Option<&str>, group: &str, node: &str, value: &str) {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        state.group_string.insert(
-            (world.map(str::to_owned), group.to_owned(), node.to_owned()),
-            value.to_owned(),
-        );
+        {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            state.group_string.insert(
+                (world.map(str::to_owned), group.to_owned(), node.to_owned()),
+                value.to_owned(),
+            );
+        }
+        self.notify_change();
     }
 }
 

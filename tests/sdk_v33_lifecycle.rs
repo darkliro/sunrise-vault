@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use sunrise_plugin_sdk::actor::VecMessageSink;
 use sunrise_plugin_sdk::prelude::{
-    CommandActor, CommandResult, LiveServerHost, Plugin, PluginContext, PluginManager, PluginMeta,
-    PluginState, SdkResult,
+    ApiVersion, CommandActor, CommandResult, LiveServerHost, Plugin, PluginContext, PluginManager,
+    PluginMeta, PluginState, SdkResult,
 };
 use sunrise_vault::{PlayerRef, VaultPlugin, VaultRegistry};
 use uuid::Uuid;
@@ -16,7 +16,8 @@ struct ServiceThief {
 impl ServiceThief {
     fn new(registry: Arc<VaultRegistry>) -> Self {
         Self {
-            meta: PluginMeta::new("zzz-service-thief", "1.0.0"),
+            meta: PluginMeta::new("zzz-service-thief", "1.0.0")
+                .with_api_version(ApiVersion::new(8, 0)),
             registry,
         }
     }
