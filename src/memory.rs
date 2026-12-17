@@ -535,10 +535,7 @@ impl MemoryPermission {
         }
         let mut group_perms: HashMap<_, HashSet<String>> = HashMap::new();
         for (world, group, perm) in snapshot.group_perms {
-            group_perms
-                .entry((world, group))
-                .or_default()
-                .insert(perm);
+            group_perms.entry((world, group)).or_default().insert(perm);
         }
         let player_groups = snapshot
             .player_groups

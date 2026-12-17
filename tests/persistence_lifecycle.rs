@@ -1,9 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use sunrise_plugin_sdk::prelude::{
-    LiveServerHost, PluginManager, PluginState, SdkResult,
-};
+use sunrise_plugin_sdk::prelude::{LiveServerHost, PluginManager, PluginState, SdkResult};
 use sunrise_vault::{PlayerRef, VaultPlugin, VaultRegistry};
 use uuid::Uuid;
 
@@ -17,7 +15,9 @@ fn temp_data_dir(tag: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("sunrise-vault-{tag}-{seed}-{suffix}"))
 }
 
-fn start(data_dir: &std::path::Path) -> SdkResult<(PluginManager, LiveServerHost, Arc<VaultRegistry>)> {
+fn start(
+    data_dir: &std::path::Path,
+) -> SdkResult<(PluginManager, LiveServerHost, Arc<VaultRegistry>)> {
     let plugin = VaultPlugin::new();
     let vault = plugin.registry();
     let mut manager = PluginManager::new();
@@ -25,7 +25,10 @@ fn start(data_dir: &std::path::Path) -> SdkResult<(PluginManager, LiveServerHost
     let mut host = LiveServerHost::new();
     host.server_mut().set_data_dir(data_dir);
     manager.enable_all(&mut host)?;
-    assert_eq!(manager.state(VaultPlugin::NAME), Some(&PluginState::Enabled));
+    assert_eq!(
+        manager.state(VaultPlugin::NAME),
+        Some(&PluginState::Enabled)
+    );
     Ok((manager, host, vault))
 }
 
@@ -37,7 +40,9 @@ fn seed_state(vault: &VaultRegistry, player: &PlayerRef) {
         Ok(125.5)
     );
 
-    let permission = vault.permission().expect("default permission provider missing");
+    let permission = vault
+        .permission()
+        .expect("default permission provider missing");
     assert!(permission.group_add(None, "vip", "sunrise.fly"));
     assert!(permission.player_add(None, player, "sunrise.admin"));
     assert!(permission.player_add_group(None, player, "vip"));
@@ -57,7 +62,9 @@ fn assert_state(vault: &VaultRegistry, player: &PlayerRef) {
     assert!(economy.has_account(player, None));
     assert_eq!(economy.get_balance(player, None), 125.5);
 
-    let permission = vault.permission().expect("default permission provider missing");
+    let permission = vault
+        .permission()
+        .expect("default permission provider missing");
     assert!(permission.player_has(None, player, "sunrise.admin"));
     assert!(permission.player_has(None, player, "sunrise.fly"));
     assert!(permission.group_has(None, "vip", "sunrise.fly"));
@@ -73,7 +80,10 @@ fn assert_state(vault: &VaultRegistry, player: &PlayerRef) {
     );
 
     let chat = vault.chat().expect("default chat provider missing");
-    assert_eq!(chat.get_group_prefix(None, "vip").as_deref(), Some("[VIP] "));
+    assert_eq!(
+        chat.get_group_prefix(None, "vip").as_deref(),
+        Some("[VIP] ")
+    );
     assert_eq!(chat.get_group_suffix(None, "vip").as_deref(), Some("!"));
     assert_eq!(chat.get_player_prefix(None, player).as_deref(), Some("* "));
     assert_eq!(
@@ -95,9 +105,24 @@ fn balances_permissions_and_chat_survive_disable_restart_and_reload() -> SdkResu
     seed_state(&vault, &player);
 
     manager.disable_all(&mut host)?;
-    assert!(data_dir.join(VaultPlugin::NAME).join("vault_balances.json").exists());
-    assert!(data_dir.join(VaultPlugin::NAME).join("vault_permissions.json").exists());
-    assert!(data_dir.join(VaultPlugin::NAME).join("vault_chat.json").exists());
+    assert!(
+        data_dir
+            .join(VaultPlugin::NAME)
+            .join("vault_balances.json")
+            .exists()
+    );
+    assert!(
+        data_dir
+            .join(VaultPlugin::NAME)
+            .join("vault_permissions.json")
+            .exists()
+    );
+    assert!(
+        data_dir
+            .join(VaultPlugin::NAME)
+            .join("vault_chat.json")
+            .exists()
+    );
     let _ = (&manager, &host);
 
     let (mut restarted_manager, mut restarted_host, restarted_vault) = start(&data_dir)?;

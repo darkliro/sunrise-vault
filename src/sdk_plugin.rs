@@ -3,8 +3,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use sunrise_plugin_sdk::folia::{FoliaOwner, FoliaTaskId};
 use sunrise_plugin_sdk::prelude::{
     ApiVersion, CommandResult, CommandSpec, EventPriority, PlayerQuitEvent, Plugin, PluginContext,
@@ -13,7 +13,7 @@ use sunrise_plugin_sdk::prelude::{
 
 use crate::economy::{Economy, EconomySnapshot};
 use crate::memory::{
-    ChatSnapshot, ChangeHook, MemoryChat, MemoryEconomy, MemoryPermission, PermissionSnapshot,
+    ChangeHook, ChatSnapshot, MemoryChat, MemoryEconomy, MemoryPermission, PermissionSnapshot,
 };
 use crate::permission::Permission;
 use crate::registry::VaultRegistry;
@@ -296,10 +296,9 @@ impl Plugin for VaultPlugin {
             let quit_persistence = Arc::clone(&persistence);
             ctx.subscribe::<PlayerQuitEvent>(EventPriority::Monitor, move |_event, server| {
                 if let Err(err) = quit_persistence.save_if_dirty() {
-                    server.logger().warn(
-                        VaultPlugin::NAME,
-                        &format!("vault quit save failed: {err}"),
-                    );
+                    server
+                        .logger()
+                        .warn(VaultPlugin::NAME, &format!("vault quit save failed: {err}"));
                 }
             });
             self.persistence = Some(persistence);
