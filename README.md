@@ -1,8 +1,8 @@
 # sunrise-vault
 
-A VaultAPI-parity service registry and trait suite for [Sunrise](https://github.com/sunrise-org/sunrise) servers.
+A clean-room, VaultAPI-compatible service registry and trait suite for [Sunrise](https://github.com/sunrise-org/sunrise) servers.
 
-`sunrise-vault` is the Rust counterpart of [MilkBowl/Vault](https://github.com/MilkBowl/VaultAPI) (VaultAPI 1.7): it defines the `Economy`, `Permission` and `Chat` provider traits that used to live behind Bukkit's `ServicesManager`, plus a thread-safe registry that picks one winning provider per service by priority. Apart from the SDK, the crate has no engine dependencies — just `serde`, `serde_json` and `uuid` — so any plugin can depend on it without pulling in the server.
+This is a clean-room implementation compatible with [MilkBowl/Vault](https://github.com/MilkBowl/VaultAPI) (VaultAPI 1.7): it defines the `Economy`, `Permission` and `Chat` provider traits that used to live behind Bukkit's `ServicesManager`, plus a thread-safe registry that picks one winning provider per service by priority. It contains zero upstream Java code and, apart from the SDK, has no engine dependencies — just `serde`, `serde_json` and `uuid` — so any plugin can depend on it without pulling in the server.
 
 ## What it does
 
@@ -12,7 +12,7 @@ A VaultAPI-parity service registry and trait suite for [Sunrise](https://github.
 - **`VaultBridge`** — helpers that publish the first-party `sunrise-permissions` (permission + chat) and `sunrise-essentials` (economy) providers under their canonical plugin names.
 - **In-memory providers** — `MemoryEconomy`, `MemoryPermission` and `MemoryChat` for tests and development servers.
 
-Public API details and the upstream mapping are documented in [`PARITY_AUDIT.md`](PARITY_AUDIT.md).
+Public API details and the VaultAPI compatibility mapping are documented in [`PARITY_AUDIT.md`](PARITY_AUDIT.md).
 
 ## sunrise-plugin-sdk integration
 
@@ -26,7 +26,7 @@ Built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-
 | `soft_depends` | none |
 | Command | `/vault` (alias `/vaultapi`) |
 
-The path dependency in `Cargo.toml` requires `sunrise-plugin-sdk ^8.1.2`; `Cargo.lock` pins 8.1.2, and the plugin advertises API 8.0.
+`Cargo.toml` pins `sunrise-plugin-sdk` to the Git tag `v8.1.2`; `Cargo.lock` pins the same revision, and the plugin advertises API 8.0.
 
 Other plugins look the registry up through the service registry:
 
@@ -77,7 +77,7 @@ if let Some(economy) = registry.economy() {
 
 ## Building
 
-Requires Rust 1.95 and edition 2024. The crate depends on a local `../sunrise-plugin-sdk` checkout, so clone [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk) next to this repository before building.
+Requires Rust 1.95 and edition 2024. `sunrise-plugin-sdk` is fetched from GitHub at tag `v8.1.2`; no local sibling checkout is required.
 
 ## Testing
 
