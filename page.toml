@@ -18,7 +18,7 @@ Clean-room VaultAPI 1.7-compatible service registry and trait suite for Sunrise 
 - Optional Folia global region scheduler for periodic persistence retries
 """
 authors = ["darkliro"]
-license = "MIT"
+license = "PolyForm-Shield-1.0.0"
 homepage = "https://github.com/darkliro/sunrise-vault"
 issues = "https://github.com/darkliro/sunrise-vault/issues"
 icon = "icon.png"
