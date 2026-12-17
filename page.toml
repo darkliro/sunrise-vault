@@ -1,0 +1,29 @@
+name = "Sunrise Vault"
+summary = "VaultAPI-compatible economy, permission and chat service registry with provider traits and in-memory defaults for Sunrise."
+description = """
+Clean-room VaultAPI 1.7-compatible service registry and trait suite for Sunrise servers.
+
+## Features
+
+- `VaultRegistry` with priority-ordered, thread-safe economy, permission and chat provider selection
+- `Economy`, `Permission` and `Chat` provider traits with Vault-compatible response types
+- `PlayerRef` UUID-first player identity and `VaultBridge` helpers for first-party providers
+- In-memory `MemoryEconomy`, `MemoryPermission` and `MemoryChat` defaults persisted atomically under the data directory
+- `/vault` (`/vaultapi`) command reporting the active provider names
+- `VaultRegistry` registered in the host service registry for other plugins
+
+## Requirements
+
+- Sunrise server with Plugin SDK 8.x (API 0.2), server side
+- Optional Folia global region scheduler for periodic persistence retries
+"""
+authors = ["darkliro"]
+license = "MIT"
+homepage = "https://github.com/darkliro/sunrise-vault"
+issues = "https://github.com/darkliro/sunrise-vault/issues"
+icon = "icon.png"
+categories = ["economy", "library"]
+
+[[screenshots]]
+path = "overview.png"
+caption = "Sunrise Vault overview"
