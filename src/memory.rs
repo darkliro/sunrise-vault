@@ -70,6 +70,19 @@ impl MemoryEconomy {
         }
     }
 
+    pub fn with_options(
+        singular: impl Into<String>,
+        plural: impl Into<String>,
+        fractional_digits: i32,
+    ) -> Self {
+        Self {
+            currency_singular: singular.into(),
+            currency_plural: plural.into(),
+            fractional_digits,
+            ..Self::new()
+        }
+    }
+
     pub fn set_enabled(&self, enabled: bool) {
         self.enabled.store(enabled, Ordering::Relaxed);
     }

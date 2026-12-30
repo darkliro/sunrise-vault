@@ -16,7 +16,7 @@ Public API details and the VaultAPI compatibility mapping are documented in [`PA
 
 ## sunrise-plugin-sdk integration
 
-Built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk) v8.1.2.
+Built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk) v8.2.0.
 
 | Item | Value |
 |---|---|
@@ -40,7 +40,12 @@ let registry = server.services().require::<VaultRegistry>()?;
 
 | Command | Aliases | Permission | Description |
 |---|---|---|---|
-| `/vault` | `/vaultapi` | — | Prints the active economy, permission and chat provider names |
+| `/vault [status\|providers\|economy\|permission\|chat]` | `/vaultapi` | — | Active provider summary and provider discovery |
+| `/bal [player]` | `/balance` | `sunrise.vault.bal.other` for another player | Show a balance |
+| `/pay <player> <amount>` | — | `sunrise.vault.pay` | Transfer money with rollback on failure |
+| `/eco <give\|take\|set\|reset\|status>` | — | `sunrise.vault.eco` | Economy administration |
+
+`config.json` in the plugin data directory configures currency names, fractional digits and provider enablement; defaults are written atomically on first enable.
 
 ## Persistence
 

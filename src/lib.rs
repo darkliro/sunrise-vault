@@ -2,6 +2,7 @@
 
 pub mod bridge;
 pub mod chat;
+pub mod config;
 pub mod economy;
 pub mod memory;
 pub mod permission;
@@ -16,6 +17,7 @@ pub use bridge::{
     unregister_sunrise_permissions,
 };
 pub use chat::Chat;
+pub use config::{CONFIG_FILE, VaultConfig};
 pub use economy::{Economy, EconomyResponse, ResponseType};
 pub use memory::{MemoryChat, MemoryEconomy, MemoryPermission};
 pub use permission::Permission;

@@ -120,7 +120,7 @@ fn disabling_the_plugin_leaves_no_registrations_behind() -> SdkResult<()> {
     let data_dir = temp_data_dir("disable");
     host.server_mut().set_data_dir(&data_dir);
     manager.enable_all(&mut host)?;
-    assert_eq!(host.commands().command_count(), 1);
+    assert_eq!(host.commands().command_count(), 4);
 
     manager.disable_all(&mut host)?;
     assert_eq!(

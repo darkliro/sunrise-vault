@@ -5,19 +5,21 @@ use std::sync::{Arc, Mutex, Weak};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use sunrise_plugin_sdk::actor::MessageSink;
 use sunrise_plugin_sdk::folia::{FoliaOwner, FoliaTaskId};
 use sunrise_plugin_sdk::prelude::{
-    ApiVersion, CommandResult, CommandSpec, EventPriority, PlayerQuitEvent, Plugin, PluginContext,
-    PluginMeta, SdkError, SdkResult,
+    ApiVersion, ArgSpec, ArgumentType, CommandActor, CommandResult, CommandSpec, EventPriority,
+    PlayerQuitEvent, Plugin, PluginContext, PluginMeta, SdkError, SdkResult, ServerContext,
 };
 
-use crate::economy::{Economy, EconomySnapshot};
+use crate::config;
+use crate::economy::{Economy, EconomyResponse, EconomySnapshot};
 use crate::memory::{
     ChangeHook, ChatSnapshot, MemoryChat, MemoryEconomy, MemoryPermission, PermissionSnapshot,
 };
 use crate::permission::Permission;
 use crate::registry::VaultRegistry;
-use crate::types::ServicePriority;
+use crate::types::{PlayerRef, ServicePriority};
 
 const BALANCES_FILE: &str = "vault_balances.json";
 const PERMISSIONS_FILE: &str = "vault_permissions.json";
@@ -243,8 +245,16 @@ impl Plugin for VaultPlugin {
 
     fn on_enable(&mut self, ctx: &mut PluginContext<'_>) -> SdkResult<()> {
         if self.install_defaults {
-            self.install_default_providers();
             let data_dir = ctx.data_dir();
+            let config = config::load_or_create(&data_dir)?;
+            let economy = Arc::new(MemoryEconomy::with_options(
+                config.currency_singular.clone(),
+                config.currency_plural.clone(),
+                config.fractional_digits,
+            ));
+            economy.set_enabled(config.economy_enabled);
+            self.economy = economy;
+            self.install_default_providers();
             self.load_state(&data_dir)?;
             let persistence = Arc::new(VaultPersistence::new(
                 data_dir,
@@ -306,15 +316,7 @@ impl Plugin for VaultPlugin {
         ctx.register_service(Arc::clone(&self.registry))?;
 
         let registry = Arc::clone(&self.registry);
-        ctx.register_command(
-            CommandSpec::new("vault")
-                .alias("vaultapi")
-                .description("Show sunrise-vault provider status")
-                .usage("/vault"),
-            Box::new(move |_command, _server, _sink| {
-                CommandResult::Ok(Some(status_line(&registry)))
-            }),
-        )
+        register_vault_commands(ctx, registry)
     }
 
     fn on_disable(&mut self, ctx: &mut PluginContext<'_>) -> SdkResult<()> {
@@ -357,4 +359,418 @@ fn status_line(registry: &VaultRegistry) -> String {
         VaultPlugin::NAME,
         env!("CARGO_PKG_VERSION"),
     )
+}
+
+fn register_vault_commands(
+    ctx: &mut PluginContext<'_>,
+    registry: Arc<VaultRegistry>,
+) -> SdkResult<()> {
+    let status_registry = Arc::clone(&registry);
+    ctx.register_command(
+        CommandSpec::new("vault")
+            .alias("vaultapi")
+            .description("Show sunrise-vault provider status and discovery information")
+            .usage("/vault [status|providers|economy|permission|chat]")
+            .arg(ArgSpec::optional("action").with_suggestions([
+                "status",
+                "providers",
+                "economy",
+                "permission",
+                "chat",
+            ])),
+        Box::new(move |command, _server, sink| {
+            let action = command
+                .args
+                .first()
+                .map(|arg| arg.to_ascii_lowercase())
+                .unwrap_or_else(|| "status".to_owned());
+            match action.as_str() {
+                "" | "status" => {
+                    let line = status_line(&status_registry);
+                    sink.send_message(&line);
+                    CommandResult::Ok(Some(line))
+                }
+                "providers" => {
+                    let lines = provider_lines(&status_registry);
+                    for line in &lines {
+                        sink.send_message(line);
+                    }
+                    CommandResult::Ok(None)
+                }
+                "economy" => discovery_line(
+                    "economy",
+                    &status_registry.economy(),
+                    |economy| {
+                        format!(
+                            "{} (currency={}/{}, fractional_digits={})",
+                            economy.name(),
+                            economy.currency_name_singular(),
+                            economy.currency_name_plural(),
+                            economy.fractional_digits()
+                        )
+                    },
+                    sink,
+                ),
+                "permission" => discovery_line(
+                    "permission",
+                    &status_registry.permission(),
+                    |permission| {
+                        format!(
+                            "{} (super_perms={}, groups={})",
+                            permission.name(),
+                            permission.has_super_perms_compat(),
+                            permission.has_group_support()
+                        )
+                    },
+                    sink,
+                ),
+                "chat" => discovery_line(
+                    "chat",
+                    &status_registry.chat(),
+                    |chat| chat.name().to_owned(),
+                    sink,
+                ),
+                other => {
+                    sink.send_message(&format!("Unknown vault action '{other}'."));
+                    CommandResult::Usage(
+                        "/vault [status|providers|economy|permission|chat]".to_owned(),
+                    )
+                }
+            }
+        }),
+    )?;
+
+    let bal_registry = Arc::clone(&registry);
+    ctx.register_command(
+        CommandSpec::new("bal")
+            .alias("balance")
+            .description("Show an economy balance")
+            .usage("/bal [player]")
+            .arg(ArgSpec::optional("player")),
+        Box::new(move |command, server, sink| {
+            let economy = match bal_registry.economy() {
+                Some(economy) => economy,
+                None => {
+                    sink.send_message("No economy provider is available.");
+                    return CommandResult::Error("no economy provider".to_owned());
+                }
+            };
+            let target = if let Some(name) = command.args.first() {
+                if server.player_by_name(name).is_none()
+                    && !command
+                        .actor
+                        .has_permission(server.permissions(), "sunrise.vault.bal.other")
+                {
+                    sink.send_message("Missing permission 'sunrise.vault.bal.other'.");
+                    return CommandResult::Denied("sunrise.vault.bal.other".to_owned());
+                }
+                match resolve_target(server, name) {
+                    Some(target) => target,
+                    None => {
+                        sink.send_message(&format!("Unknown player '{name}'."));
+                        return CommandResult::Error("unknown player".to_owned());
+                    }
+                }
+            } else if let Some(actor) = actor_player_ref(command.actor) {
+                actor
+            } else {
+                sink.send_message("Console must provide a player name.");
+                return CommandResult::Usage("/bal <player>".to_owned());
+            };
+            let balance = economy.get_balance(&target, None);
+            let name = target.name.as_deref().unwrap_or("player");
+            let message = format!("{} has {}", name, format_balance(&economy, balance));
+            sink.send_message(&message);
+            CommandResult::Ok(Some(message))
+        }),
+    )?;
+
+    let pay_registry = Arc::clone(&registry);
+    ctx.register_command(
+        CommandSpec::new("pay")
+            .description("Transfer money to another player")
+            .usage("/pay <player> <amount>")
+            .arg(ArgSpec::required("player"))
+            .arg(ArgSpec::required("amount").with_type(ArgumentType::Double {
+                min: 0.0,
+                max: 1.0e18,
+            })),
+        Box::new(move |command, server, sink| {
+            let Some(sender) = actor_player_ref(command.actor) else {
+                sink.send_message("Only players can use /pay.");
+                return CommandResult::Error("player required".to_owned());
+            };
+            if !command
+                .actor
+                .has_permission(server.permissions(), "sunrise.vault.pay")
+            {
+                sink.send_message("Missing permission 'sunrise.vault.pay'.");
+                return CommandResult::Denied("sunrise.vault.pay".to_owned());
+            }
+            let Some(economy) = pay_registry.economy() else {
+                sink.send_message("No economy provider is available.");
+                return CommandResult::Error("no economy provider".to_owned());
+            };
+            let (Some(target_name), Some(amount_raw)) = (command.args.first(), command.args.get(1))
+            else {
+                return CommandResult::Usage("/pay <player> <amount>".to_owned());
+            };
+            let Ok(amount) = amount_raw.parse::<f64>() else {
+                sink.send_message("Amount must be a number.");
+                return CommandResult::Error("invalid amount".to_owned());
+            };
+            if !amount.is_finite() || amount <= 0.0 {
+                sink.send_message("Amount must be a positive finite number.");
+                return CommandResult::Error("invalid amount".to_owned());
+            }
+            let Some(target) = resolve_target(server, target_name) else {
+                sink.send_message(&format!("Unknown player '{target_name}'."));
+                return CommandResult::Error("unknown player".to_owned());
+            };
+            if target.uuid == sender.uuid {
+                sink.send_message("You cannot pay yourself.");
+                return CommandResult::Error("same player".to_owned());
+            }
+            if !economy.has_account(&target, None) {
+                economy.create_player_account(&target, None);
+            }
+            let withdrawal = economy.withdraw_player(&sender, None, amount);
+            if !withdrawal.transaction_success() {
+                sink.send_message(&format!(
+                    "Payment failed: {}",
+                    withdrawal
+                        .error_message
+                        .as_deref()
+                        .unwrap_or("withdrawal failed")
+                ));
+                return CommandResult::Error("withdrawal failed".to_owned());
+            }
+            let deposit = economy.deposit_player(&target, None, amount);
+            if !deposit.transaction_success() {
+                let _ = economy.deposit_player(&sender, None, amount);
+                sink.send_message(&format!(
+                    "Payment failed and was rolled back: {}",
+                    deposit.error_message.as_deref().unwrap_or("deposit failed")
+                ));
+                return CommandResult::Error("deposit failed".to_owned());
+            }
+            let message = format!(
+                "Paid {} to {} (balance {})",
+                format_balance(&economy, amount),
+                target_name,
+                format_balance(&economy, deposit.balance)
+            );
+            sink.send_message(&message);
+            CommandResult::Ok(Some(message))
+        }),
+    )?;
+
+    let eco_registry = Arc::clone(&registry);
+    ctx.register_command(
+        CommandSpec::new("eco")
+            .description("Economy administration")
+            .usage("/eco <give|take|set|reset|status> [player] [amount]")
+            .arg(
+                ArgSpec::optional("action")
+                    .with_suggestions(["give", "take", "set", "reset", "status"]),
+            )
+            .arg(ArgSpec::optional("player"))
+            .arg(ArgSpec::optional("amount").with_type(ArgumentType::GreedyString)),
+        Box::new(move |command, server, sink| {
+            if !command
+                .actor
+                .has_permission(server.permissions(), "sunrise.vault.eco")
+            {
+                sink.send_message("Missing permission 'sunrise.vault.eco'.");
+                return CommandResult::Denied("sunrise.vault.eco".to_owned());
+            }
+            let Some(economy) = eco_registry.economy() else {
+                sink.send_message("No economy provider is available.");
+                return CommandResult::Error("no economy provider".to_owned());
+            };
+            let action = command
+                .args
+                .first()
+                .map(|arg| arg.to_ascii_lowercase())
+                .unwrap_or_else(|| "status".to_owned());
+            match action.as_str() {
+                "" | "status" => {
+                    let message = format!(
+                        "Economy provider {} enabled={} currency={}/{} fractional_digits={}",
+                        economy.name(),
+                        economy.is_enabled(),
+                        economy.currency_name_singular(),
+                        economy.currency_name_plural(),
+                        economy.fractional_digits()
+                    );
+                    sink.send_message(&message);
+                    CommandResult::Ok(Some(message))
+                }
+                "give" | "take" | "set" | "reset" => {
+                    let Some(player_name) = command.args.get(1) else {
+                        return CommandResult::Usage(
+                            "/eco <give|take|set|reset> <player> [amount]".to_owned(),
+                        );
+                    };
+                    let Some(target) = resolve_target(server, player_name) else {
+                        sink.send_message(&format!("Unknown player '{player_name}'."));
+                        return CommandResult::Error("unknown player".to_owned());
+                    };
+                    if !economy.has_account(&target, None) {
+                        economy.create_player_account(&target, None);
+                    }
+                    if action == "reset" {
+                        let current = economy.get_balance(&target, None);
+                        let response = if current > 0.0 {
+                            economy.withdraw_player(&target, None, current)
+                        } else {
+                            EconomyResponse::success(0.0, current)
+                        };
+                        if response.transaction_success() {
+                            let message = format!(
+                                "Reset balance of {player_name} to {}",
+                                format_balance(&economy, 0.0)
+                            );
+                            sink.send_message(&message);
+                            return CommandResult::Ok(Some(message));
+                        }
+                        sink.send_message(&format!(
+                            "Reset failed: {}",
+                            response.error_message.as_deref().unwrap_or("failed")
+                        ));
+                        return CommandResult::Error("reset failed".to_owned());
+                    }
+                    let Some(amount_raw) = command.args.get(2) else {
+                        return CommandResult::Usage(
+                            "/eco <give|take|set> <player> <amount>".to_owned(),
+                        );
+                    };
+                    let Ok(amount) = amount_raw.parse::<f64>() else {
+                        sink.send_message("Amount must be a number.");
+                        return CommandResult::Error("invalid amount".to_owned());
+                    };
+                    if !amount.is_finite() || amount < 0.0 {
+                        sink.send_message("Amount must be a non-negative finite number.");
+                        return CommandResult::Error("invalid amount".to_owned());
+                    }
+                    let response = match action.as_str() {
+                        "give" => economy.deposit_player(&target, None, amount),
+                        "take" => economy.withdraw_player(&target, None, amount),
+                        "set" => {
+                            let current = economy.get_balance(&target, None);
+                            if amount >= current {
+                                economy.deposit_player(&target, None, amount - current)
+                            } else {
+                                economy.withdraw_player(&target, None, current - amount)
+                            }
+                        }
+                        _ => unreachable!(),
+                    };
+                    if !response.transaction_success() {
+                        sink.send_message(&format!(
+                            "Economy operation failed: {}",
+                            response.error_message.as_deref().unwrap_or("failed")
+                        ));
+                        return CommandResult::Error("economy operation failed".to_owned());
+                    }
+                    let message = format!(
+                        "{action} {amount} -> {player_name} (balance {})",
+                        format_balance(&economy, response.balance)
+                    );
+                    sink.send_message(&message);
+                    CommandResult::Ok(Some(message))
+                }
+                other => {
+                    sink.send_message(&format!("Unknown eco action '{other}'."));
+                    CommandResult::Usage(
+                        "/eco <give|take|set|reset|status> [player] [amount]".to_owned(),
+                    )
+                }
+            }
+        }),
+    )
+}
+
+fn actor_player_ref(actor: &CommandActor) -> Option<PlayerRef> {
+    let reference = actor.player_ref()?;
+    Some(PlayerRef::new(
+        uuid_from_player_id(reference.id),
+        reference.name.as_str(),
+    ))
+}
+
+fn uuid_from_player_id(id: sunrise_plugin_sdk::identity::PlayerId) -> uuid::Uuid {
+    uuid::Uuid::from_u128(id.as_u128())
+}
+
+fn resolve_target(server: &mut dyn ServerContext, name: &str) -> Option<PlayerRef> {
+    if let Some(id) = server.player_by_name(name) {
+        return Some(PlayerRef::new(uuid_from_player_id(id), name));
+    }
+    if let Some(offline) = server.offline_player_by_name(name) {
+        return Some(PlayerRef::new(
+            uuid_from_player_id(offline.id()),
+            offline.name().unwrap_or(name),
+        ));
+    }
+    let uuid = uuid::Uuid::parse_str(name).ok()?;
+    Some(PlayerRef::by_uuid(uuid))
+}
+
+fn format_balance(economy: &Arc<dyn Economy>, amount: f64) -> String {
+    let formatted = economy.format(amount);
+    if formatted.trim().is_empty() {
+        format!("{amount:.2}")
+    } else {
+        formatted
+    }
+}
+
+fn discovery_line<T: ?Sized>(
+    kind: &str,
+    provider: &Option<Arc<T>>,
+    describe: impl FnOnce(&T) -> String,
+    sink: &mut dyn MessageSink,
+) -> CommandResult {
+    let line = match provider {
+        Some(provider) => format!("Active {kind}: {}", describe(provider.as_ref())),
+        None => format!("Active {kind}: none"),
+    };
+    sink.send_message(&line);
+    CommandResult::Ok(Some(line))
+}
+
+fn provider_lines(registry: &VaultRegistry) -> Vec<String> {
+    let mut lines = Vec::new();
+    for provider in registry.economy_providers() {
+        lines.push(format!(
+            "economy plugin={} priority={:?} enabled={} name={}",
+            provider.plugin,
+            provider.priority,
+            provider.provider.is_enabled(),
+            provider.provider.name()
+        ));
+    }
+    for provider in registry.permission_providers() {
+        lines.push(format!(
+            "permission plugin={} priority={:?} enabled={} name={}",
+            provider.plugin,
+            provider.priority,
+            provider.provider.is_enabled(),
+            provider.provider.name()
+        ));
+    }
+    for provider in registry.chat_providers() {
+        lines.push(format!(
+            "chat plugin={} priority={:?} enabled={} name={}",
+            provider.plugin,
+            provider.priority,
+            provider.provider.is_enabled(),
+            provider.provider.name()
+        ));
+    }
+    if lines.is_empty() {
+        lines.push("No providers registered.".to_owned());
+    }
+    lines
 }
